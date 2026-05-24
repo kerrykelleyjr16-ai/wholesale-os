@@ -3,7 +3,6 @@
 import { useCallback, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import Papa from 'papaparse'
-import { supabase } from '@/lib/supabase'
 import { SUPPORTED_PLATFORMS, PLATFORM_MAPS } from '@/lib/importMaps'
 import type { SupportedPlatform } from '@/lib/importMaps'
 import { importProperties } from '@/lib/adapters/propertyList'
@@ -15,7 +14,7 @@ import Card from '@/components/ui/Card'
 type Step = 1 | 2 | 3
 
 // Only propstream has a live map; all others are stubs
-const LIVE_PLATFORMS = new Set(['PropStream'])
+const LIVE_PLATFORMS = new Set(['PropStream', 'BatchLeads', 'BatchDialer', 'REsimpli', 'County Records'])
 function platformKey(p: SupportedPlatform): string {
   return p.toLowerCase().replace(/\s+/g, '_')
 }
@@ -117,19 +116,41 @@ export default function ImportPage() {
     setImporting(true)
     setImportResult(null)
 
+    const NUMERIC_FIELDS = new Set(['beds', 'baths', 'sqft', 'year_built', 'lot_size'])
+
+    function coerce(row: Partial<Lead>): Partial<Lead> {
+      const out: Record<string, unknown> = { ...row }
+      for (const field of NUMERIC_FIELDS) {
+        const val = out[field]
+        if (typeof val === 'string') {
+          const n = parseFloat((val as string).replace(/,/g, ''))
+          out[field] = isNaN(n) ? null : n
+        }
+      }
+      return out as Partial<Lead>
+    }
+
     try {
       const inserts = mappedRows.map(row => ({
-        ...row,
+        ...coerce(row),
         stage: 'New' as const,
         source: platform,
         motivation_signals: [],
       }))
 
-      const { error } = await supabase.from('leads').insert(inserts)
-      if (error) {
-        setImportResult({ success: false, error: error.message })
+      const res = await fetch('/api/import/leads', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ leads: inserts }),
+      })
+
+      const data = (await res.json()) as { imported: number; skipped: number; errors: string[] }
+
+      if (!res.ok || data.errors?.length) {
+        const errMsg = data.errors?.join('; ') ?? 'Import failed'
+        setImportResult({ success: false, error: errMsg })
       } else {
-        setImportResult({ success: true, count: inserts.length })
+        setImportResult({ success: true, count: data.imported })
       }
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Unknown error'

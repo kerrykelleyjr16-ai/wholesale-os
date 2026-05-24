@@ -8,8 +8,6 @@ import Badge from '@/components/ui/Badge'
 import Button from '@/components/ui/Button'
 import Card from '@/components/ui/Card'
 import { skipTrace } from '@/lib/adapters/skipTrace'
-import { sendSMS } from '@/lib/adapters/sms'
-import { sendEmail } from '@/lib/adapters/email'
 
 const STAGES: LeadStage[] = [
   'New', 'Skip Traced', 'Contacted', 'Responded',
@@ -53,6 +51,17 @@ export default function LeadDetailPage() {
   const [draftChannel, setDraftChannel] = useState<Channel>('sms')
   const [draftBody, setDraftBody] = useState('')
   const [sending, setSending] = useState(false)
+  const [generatingDraft, setGeneratingDraft] = useState(false)
+  const [draftGenerated, setDraftGenerated] = useState(false)
+  const [draftError, setDraftError] = useState<string | null>(null)
+
+  // Inbound reply panel state
+  const [inboundOpen, setInboundOpen] = useState(false)
+  const [inboundChannel, setInboundChannel] = useState<Channel>('sms')
+  const [inboundBody, setInboundBody] = useState('')
+  const [scoringInbound, setScoringInbound] = useState(false)
+  const [inboundError, setInboundError] = useState<string | null>(null)
+  const [recommendAdvance, setRecommendAdvance] = useState(false)
 
   useEffect(() => {
     if (!id) return
@@ -112,22 +121,83 @@ export default function LeadDetailPage() {
     if (!lead || !draftBody.trim()) return
     setSending(true)
     try {
-      if (draftChannel === 'sms') {
-        await sendSMS(lead.id, draftBody, false)
-      } else {
-        await sendEmail(lead.id, 'Outreach', draftBody, false)
+      const res = await fetch(`/api/leads/${lead.id}/send-message`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ body: draftBody, channel: draftChannel, aiGenerated: draftGenerated }),
+      })
+      if (res.ok) {
+        const { data } = await supabase
+          .from('conversations')
+          .select('*')
+          .eq('lead_id', lead.id)
+          .order('created_at', { ascending: true })
+        if (data) setConversations(data as Conversation[])
+        setDraftBody('')
+        setDraftGenerated(false)
+        setDraftOpen(false)
       }
-      // Refresh conversations
-      const { data } = await supabase
-        .from('conversations')
-        .select('*')
-        .eq('lead_id', lead.id)
-        .order('created_at', { ascending: true })
-      if (data) setConversations(data as Conversation[])
-      setDraftBody('')
-      setDraftOpen(false)
     } finally {
       setSending(false)
+    }
+  }
+
+  async function handleLogInbound() {
+    if (!lead || !inboundBody.trim()) return
+    setScoringInbound(true)
+    setInboundError(null)
+    setRecommendAdvance(false)
+    try {
+      const res = await fetch(`/api/leads/${lead.id}/log-inbound`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ body: inboundBody.trim(), channel: inboundChannel }),
+      })
+      const json = await res.json()
+      if (!res.ok) {
+        setInboundError(json.error ?? 'Failed to log message')
+      } else {
+        // Refresh conversation thread
+        const { data } = await supabase
+          .from('conversations')
+          .select('*')
+          .eq('lead_id', lead.id)
+          .order('created_at', { ascending: true })
+        if (data) setConversations(data as Conversation[])
+        setInboundBody('')
+        setInboundOpen(false)
+        if (json.recommend_advance) {
+          setRecommendAdvance(true)
+        }
+      }
+    } catch {
+      setInboundError('Network error')
+    } finally {
+      setScoringInbound(false)
+    }
+  }
+
+  async function handleGenerateDraft() {
+    if (!lead) return
+    setGeneratingDraft(true)
+    setDraftError(null)
+    try {
+      const res = await fetch(`/api/leads/${lead.id}/draft-outreach`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ channel: draftChannel }),
+      })
+      const json = await res.json()
+      if (!res.ok) {
+        setDraftError(json.error ?? 'Failed to generate draft')
+      } else {
+        setDraftBody(json.draft)
+        setDraftGenerated(true)
+      }
+    } catch {
+      setDraftError('Network error')
+    } finally {
+      setGeneratingDraft(false)
     }
   }
 
@@ -355,10 +425,57 @@ export default function LeadDetailPage() {
               <h2 className="text-xs font-semibold uppercase tracking-widest" style={{ color: '#666' }}>
                 Conversations
               </h2>
-              <Button onClick={() => setDraftOpen(v => !v)} size="sm" variant="ghost">
-                {draftOpen ? 'Cancel' : '+ Draft Outreach'}
-              </Button>
+              <div className="flex items-center gap-2">
+                <Button
+                  onClick={() => {
+                    setInboundOpen(false)
+                    setInboundError(null)
+                    if (draftOpen) {
+                      setDraftGenerated(false)
+                      setDraftError(null)
+                    }
+                    setDraftOpen(v => !v)
+                  }}
+                  size="sm"
+                  variant="ghost"
+                >
+                  {draftOpen ? 'Cancel' : '+ Draft Outreach'}
+                </Button>
+                <Button
+                  onClick={() => {
+                    setDraftOpen(false)
+                    setDraftGenerated(false)
+                    setDraftError(null)
+                    setInboundError(null)
+                    setInboundOpen(v => !v)
+                  }}
+                  size="sm"
+                  variant="ghost"
+                >
+                  {inboundOpen ? 'Cancel' : '+ Log Inbound'}
+                </Button>
+              </div>
             </div>
+
+            {/* Recommend Advance badge — shown after AI scores an inbound message highly */}
+            {recommendAdvance && !isLastStage && (
+              <div
+                className="mb-3 flex items-center justify-between rounded px-3 py-2"
+                style={{ background: '#1a2e1a', border: '1px solid #7fff7b44' }}
+              >
+                <span className="text-xs" style={{ color: '#7fff7b' }}>
+                  AI score high — promote to {nextStage}?
+                </span>
+                <div className="flex gap-2">
+                  <Button onClick={handleAdvanceStage} disabled={advancing} size="sm">
+                    {advancing ? 'Advancing...' : `Yes → ${nextStage}`}
+                  </Button>
+                  <Button onClick={() => setRecommendAdvance(false)} size="sm" variant="ghost">
+                    Dismiss
+                  </Button>
+                </div>
+              </div>
+            )}
 
             {/* Thread */}
             <div className="space-y-3 max-h-80 overflow-y-auto">
@@ -403,6 +520,58 @@ export default function LeadDetailPage() {
               })}
             </div>
 
+            {/* Log Inbound Panel */}
+            {inboundOpen && (
+              <div
+                className="mt-4 pt-4 space-y-3"
+                style={{ borderTop: '1px solid #222' }}
+              >
+                <p className="text-xs" style={{ color: '#7bffff' }}>
+                  Log a seller reply — Claude will score motivation and sentiment.
+                </p>
+                <div className="flex gap-2">
+                  {(['sms', 'email'] as Channel[]).map(ch => (
+                    <button
+                      key={ch}
+                      onClick={() => setInboundChannel(ch)}
+                      className="px-3 py-1 rounded text-xs font-mono transition-opacity"
+                      style={{
+                        background: inboundChannel === ch ? '#1a2e2e' : '#111',
+                        color: inboundChannel === ch ? '#7bffff' : '#666',
+                        border: `1px solid ${inboundChannel === ch ? '#7bffff44' : '#333'}`,
+                      }}
+                    >
+                      {ch.toUpperCase()}
+                    </button>
+                  ))}
+                </div>
+                <textarea
+                  value={inboundBody}
+                  onChange={e => setInboundBody(e.target.value)}
+                  placeholder="Paste or type the seller's message..."
+                  rows={4}
+                  className="w-full rounded px-3 py-2 text-xs font-mono resize-none focus:outline-none"
+                  style={{
+                    background: '#111',
+                    border: '1px solid #333',
+                    color: '#e5e5e5',
+                  }}
+                />
+                {inboundError && (
+                  <p className="text-xs" style={{ color: '#ff7b7b' }}>{inboundError}</p>
+                )}
+                <div className="flex justify-end">
+                  <Button
+                    onClick={handleLogInbound}
+                    disabled={scoringInbound || !inboundBody.trim()}
+                    size="sm"
+                  >
+                    {scoringInbound ? 'Scoring with AI...' : 'Log & Score'}
+                  </Button>
+                </div>
+              </div>
+            )}
+
             {/* Draft Outreach Panel */}
             {draftOpen && (
               <div
@@ -425,10 +594,33 @@ export default function LeadDetailPage() {
                     </button>
                   ))}
                 </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    onClick={handleGenerateDraft}
+                    disabled={generatingDraft}
+                    className="px-3 py-1 rounded text-xs font-mono transition-opacity"
+                    style={{
+                      background: '#1a1a2e',
+                      color: generatingDraft ? '#555' : '#7b9fff',
+                      border: '1px solid #7b9fff44',
+                      opacity: generatingDraft ? 0.6 : 1,
+                    }}
+                  >
+                    {generatingDraft ? 'Generating...' : 'Generate Draft'}
+                  </button>
+                  {draftGenerated && (
+                    <span className="text-[10px]" style={{ color: '#7fff7b' }}>
+                      AI draft ready — edit if needed
+                    </span>
+                  )}
+                </div>
+                {draftError && (
+                  <p className="text-xs" style={{ color: '#ff7b7b' }}>{draftError}</p>
+                )}
                 <textarea
                   value={draftBody}
                   onChange={e => setDraftBody(e.target.value)}
-                  placeholder="[AI Draft will appear here — Sprint 2]"
+                  placeholder="Click Generate Draft or type your message..."
                   rows={4}
                   className="w-full rounded px-3 py-2 text-xs font-mono resize-none focus:outline-none"
                   style={{

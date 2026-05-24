@@ -52,6 +52,9 @@ export default function DealDetailPage({ params }: { params: { id: string } }) {
   const [matching, setMatching] = useState(false)
   const [scores, setScores] = useState<BuyerMatchScore[] | null>(null)
   const [matchError, setMatchError] = useState<string | null>(null)
+  const [generatingSummary, setGeneratingSummary] = useState(false)
+  const [dealSummary, setDealSummary] = useState<string | null>(null)
+  const [summaryError, setSummaryError] = useState<string | null>(null)
 
   const fetchDeal = useCallback(async () => {
     const { data, error } = await supabase
@@ -154,6 +157,25 @@ export default function DealDetailPage({ params }: { params: { id: string } }) {
       setMatchError('Network error during matching')
     } finally {
       setMatching(false)
+    }
+  }, [deal])
+
+  const handleGenerateSummary = useCallback(async () => {
+    if (!deal) return
+    setGeneratingSummary(true)
+    setSummaryError(null)
+    try {
+      const res = await fetch(`/api/deals/${deal.id}/summary`, { method: 'POST' })
+      const json = await res.json()
+      if (!res.ok) {
+        setSummaryError(json.error ?? 'Failed to generate summary')
+      } else {
+        setDealSummary(json.summary)
+      }
+    } catch {
+      setSummaryError('Network error')
+    } finally {
+      setGeneratingSummary(false)
     }
   }, [deal])
 
@@ -581,14 +603,37 @@ export default function DealDetailPage({ params }: { params: { id: string } }) {
                 })}
               </div>
 
-              {/* Sprint 2 placeholder */}
               <div className="mt-4">
-                <Button variant="ghost" size="sm" disabled>
-                  Generate Deal Summary — Sprint 2
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={handleGenerateSummary}
+                  disabled={
+                    generatingSummary ||
+                    (scores == null && (deal.matched_buyer_ids?.length ?? 0) === 0)
+                  }
+                >
+                  {generatingSummary ? 'Generating...' : 'Generate Deal Summary'}
                 </Button>
-                <p className="text-xs mt-1" style={{ color: '#444' }}>
-                  [AI Deal Summary — Sprint 2]
-                </p>
+                {summaryError && (
+                  <p className="text-xs mt-2" style={{ color: '#ff7b7b' }}>{summaryError}</p>
+                )}
+                {dealSummary && (
+                  <div
+                    className="mt-3 rounded-lg p-4"
+                    style={{ background: '#0f0f0f', border: '1px solid #333' }}
+                  >
+                    <p
+                      className="text-xs uppercase tracking-widest mb-2"
+                      style={{ color: '#555' }}
+                    >
+                      Deal Brief
+                    </p>
+                    <p className="text-sm leading-relaxed" style={{ color: '#e5e5e5' }}>
+                      {dealSummary}
+                    </p>
+                  </div>
+                )}
               </div>
             </div>
           )}

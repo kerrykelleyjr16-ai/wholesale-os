@@ -53,7 +53,9 @@ create table leads (
     'Qualified','Analyzed','Matched','Offer Made',
     'Under Contract','Assigned','Closed'
   )),
-  created_at timestamptz default now()
+  created_at timestamptz default now(),
+  -- Unique constraint enables upsert deduplication on bulk import
+  constraint leads_address_zip_unique unique (address, zip)
 );
 
 -- Deals
