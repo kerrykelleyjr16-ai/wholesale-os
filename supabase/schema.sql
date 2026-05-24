@@ -91,3 +91,10 @@ create table conversations (
   opted_out boolean default false,
   created_at timestamptz default now()
 );
+
+-- Disable RLS for all tables (single-user internal tool, no auth in v1)
+-- Add per-user policies here when auth is introduced
+alter table buyers disable row level security;
+alter table leads disable row level security;
+alter table deals disable row level security;
+alter table conversations disable row level security;
